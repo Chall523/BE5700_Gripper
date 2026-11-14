@@ -1,43 +1,42 @@
+
 #include <Arduino.h>
 #include <Servo.h>
 
-Servo base;
-Servo shoulder;
+Servo liftServo;
 
-// put function declarations here:
-int myFunction(int, int);
+const int servoPin = 9;
+const int startAngle = 90;
+const int targetAngle = 160;
+
+const int moveDelay = 65;  // Time between each 1-degree step
+const int cycles = 5;      // Number of up/down cycles
 
 void setup() {
-  Serial.begin(9600);
+  liftServo.attach(servoPin);
 
-  base.attach(3);
-  shoulder.attach(9);
+  liftServo.write(startAngle);
+  delay(1000);
 
-  base.write(90);
-  shoulder.write(90);
+  for (int i = 0; i < cycles; i++) {
 
-  delay(2000);
-  Serial.println("Starting test");
+    // Slowly move upward: 90 -> 160
+    for (int angle = startAngle; angle <= targetAngle; angle++) {
+      liftServo.write(angle);
+      delay(moveDelay);
+    }
+
+    delay(1000);  // Hold at top for 1 second
+
+    // Slowly move downward: 160 -> 90
+    for (int angle = targetAngle; angle >= startAngle; angle--) {
+      liftServo.write(angle);
+      delay(moveDelay);
+    }
+
+    delay(1000);  // Hold at bottom for 1 second
+  }
 }
 
 void loop() {
-  // put your main code here, to run repeatedly:
-  Serial.println("Testing base");
-  base.write(200);
-  delay(1000);
-
-  base.write(90);
-  delay(1000);
-
-  shoulder.write(90);
-  delay(1000);
-
-  shoulder.write(200);
-  delay(1000);
-  
-}
-
-// put function definitions here:
-int myFunction(int x, int y) {
-  return x + y;
+  // Stop cycling and hold at 90 degrees
 }
