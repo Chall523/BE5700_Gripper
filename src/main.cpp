@@ -1,100 +1,161 @@
 
 #include <Arduino.h>
 #include <Servo.h>
+#include <stdio.h>
 
-// Three servos
 Servo liftServo;
 Servo gripperServo;
 Servo rotationServo;
 
-// Arduino pins
+// Motor pins
 const int liftPin = 9;
 const int gripperPin = 5;
 const int rotationPin = 10;
 
-// Rotation servo angles
-const int rotationStart = 90;
-const int rotationTarget = 100;
+// Current commanded angles
+int liftAngle = 90;
+int gripperAngle = 90;
+int rotationAngle = 90;
 
-// Lift servo angles
-const int liftDown = 90;
-const int liftUp = 160;
+// Temporary movement limits
+// Expand gripper limits only after calibration
+const int gripperMin = 70;
+const int gripperMax = 110;
 
-// Gripper servo angles
-const int gripperClosed = 0;
-const int gripperOpen = 180;
+const int liftMin = 90;
+const int liftMax = 160;
 
-// Movement speeds
-const int rotationDelay = 15;
-const int liftDelay = 35;
-const int gripperDelay = 10;
+const int rotationMin = 90;
+const int rotationMax = 100;
 
-// Move a servo gradually in either direction
-void moveServo(Servo &motor, int start, int target, int moveDelay) {
-  int step = (target > start) ? 1 : -1;
-
-  for (int angle = start; angle != target; angle += step) {
-    motor.write(angle);
-    delay(moveDelay);
+// Enable a motor only when requested
+void armServo(Servo &motor, int pin, int angle) {
+  if (motor.attached()) {
+    Serial.println("ERR Already enabled");
+    return;
   }
 
-  motor.write(target);
+  motor.write(angle);
+  motor.attach(pin);
+
+  Serial.print("OK Enabled at ");
+  Serial.println(angle);
+}
+
+// Move a motor by a small angle
+void moveMotor(Servo &motor, int &currentAngle,
+               int change, int minAngle, int maxAngle) {
+
+  if (!motor.attached()) {
+    Serial.println("ERR Motor not enabled");
+    return;
+  }
+
+  // Limit each command to a small movement
+  if (change < -5 || change > 5) {
+    Serial.println("ERR Maximum step is 5 degrees");
+    return;
+  }
+
+  int targetAngle = currentAngle + change;
+
+  if (targetAngle < minAngle || targetAngle > maxAngle) {
+    Serial.println("ERR Movement limit reached");
+    return;
+  }
+
+  motor.write(targetAngle);
+  currentAngle = targetAngle;
+
+  Serial.print("OK Angle: ");
+  Serial.println(currentAngle);
 }
 
 void setup() {
   Serial.begin(9600);
+  Serial.setTimeout(100);
 
-  // Attach motors
-  liftServo.attach(liftPin);
-  gripperServo.attach(gripperPin);
-  rotationServo.attach(rotationPin);
-
-  // Initial positions
-  rotationServo.write(rotationStart);
-  liftServo.write(liftDown);
-  gripperServo.write(gripperClosed);
-
-  delay(2000);
-
-  // STEP 1: Rotate the base slightly
-  Serial.println("Rotating base");
-
-  moveServo(rotationServo, rotationStart,
-            rotationTarget, rotationDelay);
-
-  delay(1000);
-
-  // STEP 2: Raise the arm
-  Serial.println("Raising arm");
-
-  moveServo(liftServo, liftDown, liftUp, liftDelay);
-
-  delay(1000);
-
-  // STEP 3: Lower the arm
-  Serial.println("Lowering arm");
-
-  moveServo(liftServo, liftUp, liftDown, liftDelay);
-
-  delay(1000);
-
-  // STEP 4: Open gripper
-  Serial.println("Opening gripper");
-
-  moveServo(gripperServo, gripperClosed,
-            gripperOpen, gripperDelay);
-
-  delay(1000);
-
-  // STEP 5: Close gripper around ball
-  Serial.println("Closing gripper");
-
-  moveServo(gripperServo, gripperOpen,
-            gripperClosed, gripperDelay);
-
-  Serial.println("Pickup sequence complete");
+  // Motors remain disabled until requested
+  Serial.println("READY");
 }
 
 void loop() {
-  // Hold final positions without repeating
+
+  if (Serial.available() == 0) {
+    return;
+  }
+
+  String command = Serial.readStringUntil('\n');
+  command.trim();
+  command.toUpperCase();
+
+  // Check connection
+  if (command == "PING") {
+    Serial.println("PONG");
+    return;
+  }
+
+  // Enable individual motors
+  if (command == "ARM G") {
+    armServo(gripperServo, gripperPin, gripperAngle);
+    return;
+  }
+
+  if (command == "ARM L") {
+    armServo(liftServo, liftPin, liftAngle);
+    return;
+  }
+
+  if (command == "ARM R") {
+    armServo(rotationServo, rotationPin, rotationAngle);
+    return;
+  }
+
+  // Report commanded positions
+  if (command == "STATUS") {
+    Serial.print("G: ");
+    Serial.print(gripperAngle);
+
+    Serial.print(" | L: ");
+    Serial.print(liftAngle);
+
+    Serial.print(" | R: ");
+    Serial.println(rotationAngle);
+    return;
+  }
+
+  // Read movement command
+  // Example: G -1 or L 5
+
+  char motor;
+  char extra;
+  int change;
+
+  if (sscanf(command.c_str(), " %c %d %c",
+             &motor, &change, &extra) != 2) {
+    Serial.println("ERR Invalid command");
+    return;
+  }
+
+  // Gripper
+  if (motor == 'G') {
+    moveMotor(gripperServo, gripperAngle,
+              change, gripperMin, gripperMax);
+  }
+
+  // Lift
+  else if (motor == 'L') {
+    moveMotor(liftServo, liftAngle,
+              change, liftMin, liftMax);
+  }
+
+  // Rotation
+  else if (motor == 'R') {
+    moveMotor(rotationServo, rotationAngle,
+              change, rotationMin, rotationMax);
+  }
+
+  else {
+    Serial.println("ERR Unknown motor");
+  }
 }
