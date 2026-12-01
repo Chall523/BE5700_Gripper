@@ -1,4 +1,4 @@
-"""BE5700 V4.1: stable automatic acquisition and locked segmentation.
+"""BE5700 V4.3: manual pickup trial logging and pale bead recovery.
 Manual vision testing only. No servo commands are sent.
 """
 import cv2
@@ -6,6 +6,9 @@ import numpy as np
 from pathlib import Path
 from datetime import datetime
 from collections import deque
+import csv
+import math
+from uuid import uuid4
 
 CAMERA_ID = 1
 MIN_AREA = 200
@@ -246,6 +249,52 @@ def choose_segmentation(roi, settings, previous_center=None, locked=None):
     s, a = standard[0], adaptive[0]
     sg = s is not None and s['valid']
     ag = a is not None and a['valid']
+    # A dark pink core can satisfy the normal threshold while the pale
+    # half is missed. Explicitly test the lower threshold even if a normal
+    # seed exists. Restrict this recovery to pink/magenta/red candidates;
+    # low saturation globally caused green shadow and tape false positives.
+    # This comparison is only used BEFORE baseline, on an uncompressed bead.
+    if s is not None and (135 <= s['hue'] < 180 or s['hue'] <= 7):
+        lower = min(sat, pale)
+        if lower < s['seed_threshold']:
+            candidate = run(0, lower)
+            p, pmask, _ = candidate
+            if p is not None and p['valid']:
+                growth = p['area'] / max(s['area'], 1)
+                shift = np.linalg.norm(np.array(p['center']) - s['center'])
+                # Require the larger mask to contain most of the old mask,
+                # with similar hue and a compact, plausible bead outline.
+                overlap = np.count_nonzero((pmask > 0) & (standard[1] > 0))
+                coverage = overlap / max(1, np.count_nonzero(standard[1]))
+                roundness = min(p['width'], p['height']) / max(p['width'], p['height'])
+                old_roundness = min(s['width'], s['height']) / max(s['width'], s['height'])
+                if (1.06 <= growth <= 1.90 and coverage >= 0.90 and
+                    shift <= 0.40*max(s['width'], s['height']) and
+                    hue_distance(np.asarray(p['hue']), s['hue']) <= 14 and
+                    roundness >= max(0.73, old_roundness - 0.06) and
+                    p['solidity'] >= s['solidity'] - 0.04):
+                    return candidate
+    # Second, conservative pale-pink fallback. Only try it if the
+    # original pink candidate is invalid or visibly incomplete at baseline.
+    # Do not force a circle, and do not change method during a locked trial.
+    if s is not None and (135 <= s['hue'] < 180 or s['hue'] <= 7):
+        old_ratio = min(s['width'], s['height']) / max(s['width'], s['height'])
+        if not sg or (s['pale_mode'] and old_ratio < 0.86):
+            lower = min(20, pale, sat)
+            if lower < s['seed_threshold']:
+                trial = run(0, lower)
+                p, pmask, _ = trial
+                if p is not None and p['valid']:
+                    growth = p['area'] / max(s['area'], 1)
+                    coverage = np.count_nonzero((pmask > 0) & (standard[1] > 0)) / max(1, np.count_nonzero(standard[1]))
+                    shift = np.linalg.norm(np.array(p['center']) - s['center'])
+                    ratio = min(p['width'], p['height']) / max(p['width'], p['height'])
+                    if (1.05 <= growth <= 2.20 and coverage >= 0.88 and
+                        shift <= 0.45*max(s['width'], s['height']) and
+                        hue_distance(np.asarray(p['hue']), s['hue']) <= 14 and
+                        ratio >= max(0.88, old_ratio + 0.04) and
+                        max(p['width'], p['height']) <= 1.40*max(s['width'], s['height'])):
+                        return trial
     if sg and not ag:
         return standard
     if ag and not sg:
@@ -274,14 +323,75 @@ def choose_segmentation(roi, settings, previous_center=None, locked=None):
 
 
 def text(image, message, y, color=(255,255,255)):
-    cv2.putText(image, message, (20,y), cv2.FONT_HERSHEY_SIMPLEX,
-                0.65, (0,0,0), 4, cv2.LINE_AA)
-    cv2.putText(image, message, (20,y), cv2.FONT_HERSHEY_SIMPLEX,
-                0.65, color, 1, cv2.LINE_AA)
+    # Opaque text backdrop eliminates the offset black-outline effect.
+    size, descent = cv2.getTextSize(message, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+    x = 14
+    cv2.rectangle(image, (x-5, y-size[1]-5),
+                  (min(image.shape[1]-1, x+size[0]+6), y+descent+3), (35,35,35), -1)
+    cv2.putText(image, message, (x,y), cv2.FONT_HERSHEY_SIMPLEX,
+                0.55, color, 1, cv2.LINE_AA)
+
+
+TRIAL_FIELDS = ["trial_id", "timestamp", "bead_id", "color", "caliper_diameter_mm",
+                "gripper_angle_deg", "baseline_width_px", "baseline_height_px",
+                "baseline_area_px2", "grip_width_px", "grip_height_px", "grip_area_px2",
+                "compression_pct", "lateral_expansion_pct", "caliper_scaled_width_mm",
+                "tracking_valid", "tracking_status", "segmentation_method", "seed_threshold",
+                "raw_solidity", "repair_pct", "pickup_outcome"]
+
+
+def prompt_number(label, low, high=None):
+    while True:
+        value = input(label).strip()
+        if not value:
+            return None
+        try:
+            n = float(value)
+            if math.isfinite(n) and n >= low and (high is None or n <= high):
+                return n
+        except ValueError:
+            pass
+        print("Invalid number. Try again, or press Enter to cancel.")
+
+
+def make_trial(metadata, angle, baseline, measurement, detection, status, locked):
+    row = dict(trial_id=uuid4().hex[:12], timestamp=datetime.now().isoformat(timespec='seconds'),
+               bead_id=metadata[0], color=metadata[1], caliper_diameter_mm=metadata[2],
+               gripper_angle_deg=angle, tracking_valid=int(measurement is not None),
+               tracking_status=status, pickup_outcome='unconfirmed')
+    if baseline is not None:
+        w0,h0,a0 = map(float, baseline)
+        row.update(baseline_width_px=w0, baseline_height_px=h0, baseline_area_px2=a0)
+    if locked is not None:
+        row.update(segmentation_method='Adaptive' if locked[0] else 'Standard', seed_threshold=locked[1])
+    if measurement is not None and baseline is not None:
+        w,h,a = map(float, measurement)
+        row.update(grip_width_px=w, grip_height_px=h, grip_area_px2=a,
+                   compression_pct=round(100*(1-w/w0),3),
+                   lateral_expansion_pct=round(100*(h/h0-1),3),
+                   caliper_scaled_width_mm=round(metadata[2]*w/w0,3),
+                   raw_solidity=round(float(detection['solidity']),4),
+                   repair_pct=round(100*float(detection['repaired_fraction']),3))
+    return row
+
+
+def save_trial(path, row, outcome):
+    # Append one row per attempt; never overwrite earlier measurements.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = dict(row, pickup_outcome=outcome)
+    with path.open('a', newline='', encoding='utf-8') as f:
+        writer = csv.DictWriter(f, fieldnames=TRIAL_FIELDS)
+        if f.tell() == 0:
+            writer.writeheader()
+        writer.writerow(row)
+    print(f"Saved {outcome}: {row['bead_id']} at {row['gripper_angle_deg']} deg -> {path}")
 
 
 def main():
     cap = cv2.VideoCapture(CAMERA_ID, cv2.CAP_DSHOW)
+    metadata = None
+    pending = None
+    csv_path = Path(__file__).resolve().parent.parent / 'data' / 'gripping_trials_v43.csv'
     try:
         if not cap.isOpened():
             raise RuntimeError("Camera not found")
@@ -313,7 +423,9 @@ def main():
         lost_frames = 0
         output_dir = Path(__file__).resolve().parent / "captures"
         output_dir.mkdir(exist_ok=True)
-        print("B = baseline | R = reset | S = save images | Q = quit")
+        print("N = new bead ID/color/diameter | B = baseline | P = record grip before lift")
+        print("Y = successful pickup | F = failed pickup | R = repeat same bead | S = save images | Q = quit")
+        print("Use the separate serial-control terminal for servo commands; input prompts appear in THIS terminal.")
         while True:
             ret, raw = cap.read()
             if not ret:
@@ -323,6 +435,8 @@ def main():
             roi = raw[ry:ry+rh, rx:rx+rw]
             settings = tuple(cv2.getTrackbarPos(name, window) for name,_,_ in controls)
             if previous_settings is not None and settings != previous_settings:
+                if pending is not None:
+                    print('Grip snapshot already captured; use Y or F to record outcome.')
                 baseline = None; locked_method = None; acquisition_method = None
                 trial_invalid = False; lost_frames = 0
                 recent.clear(); smooth.clear(); previous_center = None
@@ -355,6 +469,7 @@ def main():
                     cv2.line(display_roi, (int(xs[0]),cy), (int(xs[-1]),cy), (0,255,255), 2)
                 if ys.size:
                     cv2.line(display_roi, (cx,int(ys[0])), (cx,int(ys[-1])), (255,255,0), 2)
+            measurement = None
             if good:
                 lost_frames = 0
                 previous_center = np.array(d['center'])
@@ -363,6 +478,8 @@ def main():
                     recent.append((*values, *d['center']))
                 smooth.append(values)
                 w,h,a = np.median(np.array(smooth), axis=0)
+                if baseline is not None and len(smooth) == LIVE_FRAMES:
+                    measurement = (w,h,a)
                 lines = [f"Width: {w:.1f} px", f"Height: {h:.1f} px",
                          f"Area: {a:.0f} px^2", f"Aspect ratio: {w/h:.3f}",
                          f"Raw solidity: {d['solidity']:.3f}",
@@ -399,11 +516,68 @@ def main():
                 text(frame, "MEASUREMENT INVALID", 35, (0,0,255))
                 text(frame, status, 65, (0,165,255))
                 text(frame, "Release bead and press R" if trial_invalid else (f"Acquiring: {min(len(recent), BASELINE_FRAMES)}/{BASELINE_FRAMES} valid frames" if baseline is None else "Tracking paused"), 95)
+            # Trial prompts are separate from the contour diagnostic.
+            if metadata is not None:
+                text(frame, f"Bead: {metadata[0]} | {metadata[1]} | {metadata[2]:.2f} mm", 365)
+            else:
+                text(frame, "N: enter bead ID, color, diameter", 365)
+            if pending is not None:
+                text(frame, f"Grip saved at {pending['gripper_angle_deg']:g} deg | Y success / F fail", 395, (100,255,255))
+            elif baseline is not None:
+                text(frame, "P: record grip BEFORE lifting", 395)
             cv2.rectangle(frame, (rx,ry), (rx+rw-1,ry+rh-1), (0,255,255),1)
             cv2.imshow("BE5700 Bead Tracking",frame)
             cv2.imshow(window,mask)
             key = cv2.waitKey(1) & 0xFF
-            if key == ord('b'):
+            if key == ord('n'):
+                if pending is not None:
+                    print('Record Y/F first, or R to save as unconfirmed.')
+                    continue
+                print('Enter bead details in this terminal (blank cancels).')
+                bead_id = input('Bead ID (e.g. green-small-1): ').strip()
+                if not bead_id:
+                    continue
+                color = input('Color: ').strip()
+                if not color:
+                    continue
+                diameter = prompt_number('Caliper diameter (mm): ', 0.01)
+                if diameter is None:
+                    continue
+                metadata = (bead_id, color, diameter)
+                baseline = None; previous_center = None
+                locked_method = None; acquisition_method = None; trial_invalid = False; lost_frames = 0
+                recent.clear(); smooth.clear()
+                print('New bead registered. Hold uncompressed and press B when READY.')
+            elif key == ord('p'):
+                if pending is not None:
+                    print('Already recorded this grip. Use Y or F after lift.')
+                    continue
+                if metadata is None:
+                    print('Press N and enter bead details first.')
+                    continue
+                if baseline is None:
+                    print('No locked baseline. Vision fields will be blank; angle/outcome can still be recorded.')
+                elif measurement is None:
+                    print('Vision invalid or not settled. Vision grip fields will be blank; angle/outcome can still be recorded.')
+                print('Snapshot taken from the frame BEFORE this prompt. Do not move the gripper yet.')
+                angle = prompt_number('Gripper commanded angle from STATUS (0-180 deg): ', 0, 180)
+                if angle is None:
+                    continue
+                snapshot_status = status if measurement is not None else ('No baseline' if baseline is None else (status if not good else 'Not enough fresh valid frames'))
+                pending = make_trial(metadata, angle, baseline, measurement, d, snapshot_status, locked_method)
+                smooth.clear()
+                print('Now lift the bead. Click the camera window and press Y (success) or F (failure).')
+            elif key in (ord('y'), ord('f')):
+                if pending is None:
+                    print('Press P to capture the gripping angle before lifting.')
+                    continue
+                save_trial(csv_path, pending, 'success' if key == ord('y') else 'failure')
+                pending = None
+                baseline = None; previous_center = None
+                locked_method = None; acquisition_method = None; trial_invalid = False; lost_frames = 0
+                recent.clear(); smooth.clear()
+                print('Trial complete. Release bead before establishing another baseline.')
+            elif key == ord('b'):
                 if baseline is not None:
                     print('Baseline already locked. Release bead and press R for a new trial.')
                 elif good and len(recent) >= BASELINE_FRAMES:
@@ -417,6 +591,8 @@ def main():
                 else:
                     print("Need 15 valid frames within the last 25; hold bead stationary")
             elif key == ord('r'):
+                if pending is not None:
+                    save_trial(csv_path, pending, 'unconfirmed'); pending = None
                 baseline = None; previous_center = None
                 locked_method = None; acquisition_method = None; trial_invalid = False; lost_frames = 0
                 recent.clear(); smooth.clear(); print("Baseline reset")
@@ -428,6 +604,8 @@ def main():
             elif key in (ord('q'),27):
                 break
     finally:
+        if pending is not None:
+            save_trial(csv_path, pending, 'unconfirmed')
         cap.release()
         cv2.destroyAllWindows()
 

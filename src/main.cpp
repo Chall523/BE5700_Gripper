@@ -14,19 +14,19 @@ const int rotationPin = 10;
 
 // Current commanded angles
 int liftAngle = 90;
-int gripperAngle = 90;
-int rotationAngle = 90;
+int gripperAngle = 110;
+int rotationAngle = 45;
 
 // Temporary movement limits
 // Expand gripper limits only after calibration
-const int gripperMin = 70;
-const int gripperMax = 110;
+const int gripperMin = 0;
+const int gripperMax = 130;
 
-const int liftMin = 90;
+const int liftMin = 85;
 const int liftMax = 160;
 
-const int rotationMin = 90;
-const int rotationMax = 100;
+const int rotationMin = 30;
+const int rotationMax = 120;
 
 // Enable a motor only when requested
 void armServo(Servo &motor, int pin, int angle) {
