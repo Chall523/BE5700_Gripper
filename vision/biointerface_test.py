@@ -119,7 +119,7 @@ def main():
                         if valid_open and closed_at is not None:
                             duration = now-closed_at
                             closed_at = None
-                            if calibrated and .06 <= duration <= .55:
+                            if calibrated and not grip_requested and .06 <= duration <= .55:
                                 if last_blink is not None and now-last_blink > BLINK_GAP:
                                     blinks.clear()
                                 blinks.append(now); last_blink = now
@@ -189,7 +189,7 @@ def main():
                         if name=="CENTER":
                             baseline=np.median([r[2] for r in recent],axis=0)
                         print("Calibrated",name,cal[name],flush=True)
-                        ready=False; pending=neutral_since=None; blinks.clear()
+                        ready=False; pending=neutral_since=None; blinks.clear(); closed_at=last_blink=None
                     else:
                         print("Hold gaze steadily with eyes open; retry.",flush=True)
                 if key == 32 and calibrated and valid_open and not grip_requested:
