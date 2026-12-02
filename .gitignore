@@ -9,3 +9,5 @@ __pycache__/
 vision/captures/
 vision/images/
 venv/
+.venv-eye/
+vision/face_landmarker.task
