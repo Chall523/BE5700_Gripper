@@ -25,7 +25,9 @@ def interpret(points, world, label, score):
     if label == "Open_Palm" and score >= CONFIDENCE:
         return "STOP"
     if label == "Victory" and score >= VICTORY_CONFIDENCE:
-        return "TOGGLE_LIFT"
+        return "UP"
+    if label == "Thumb_Down" and score >= CONFIDENCE:
+        return "DOWN"
     # Sideways index pointing: straight index, three folded fingers.
     index = angle(world[5],world[6],world[8])
     folded = sum(angle(world[i],world[i+1],world[i+3]) < 120 for i in (9,13,17))
@@ -63,7 +65,7 @@ def main():
     last="None"
     stamp=-1
     previous=None
-    print("TEST ONLY. Open palm to arm; point left/right, peace sign to toggle lift, fist to grip.")
+    print("TEST ONLY. Open palm to arm; point left/right, peace sign to raise, thumbs down to lower, fist to grip.")
     print("Open palm stops new commands. C resets simulated grip. Q quits.")
     try:
         with mp.tasks.vision.GestureRecognizer.create_from_options(opts) as detector:
@@ -101,7 +103,7 @@ def main():
                         fired=False
                 elif gesture == "NEUTRAL":
                     pending=neutral_since=None  # allow transitions without moving
-                elif gesture not in ("LEFT","RIGHT","TOGGLE_LIFT","GRIP"):
+                elif gesture not in ("LEFT","RIGHT","UP","DOWN","GRIP"):
                     armed=False
                     pending=neutral_since=None
                     fired=False
@@ -118,9 +120,10 @@ def main():
                                     rotation+=delta
                                     command="R "+str(delta)
                                 last_step=now
-                        elif gesture=="TOGGLE_LIFT":
-                            lift="UP" if lift=="DOWN" else "DOWN"
-                            command="LIFT_"+lift
+                        elif gesture in ("UP","DOWN"):
+                            if lift != gesture:
+                                lift=gesture
+                                command="LIFT_"+lift
                             fired=True
                         elif gesture=="GRIP":
                             grip=True
@@ -135,7 +138,7 @@ def main():
                 lines=[f"Gesture: {gesture} | Model: {label} {score:.2f}",
                        f"Rotation: {rotation} | Lift: {lift} | Last: {last}",
                        f"Armed: {armed} | Grip latched: {grip}",
-                       "Palm: arm/rearm | Peace: lift | C reset | Q quit",
+                       "Peace: up | Thumb down: down | Palm: rearm",
                        "SIMULATION ONLY"]
                 for i,line in enumerate(lines):
                     cv2.putText(frame,line,(8,23+i*27),cv2.FONT_HERSHEY_SIMPLEX,.49,(255,255,255),1,cv2.LINE_AA)
