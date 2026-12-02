@@ -10,6 +10,7 @@ MODEL = Path(__file__).with_name("gesture_recognizer.task")
 DWELL = 0.6
 REPEAT = 0.35
 CONFIDENCE = 0.75
+VICTORY_CONFIDENCE = 0.60
 EDGES = [(0,1),(1,2),(2,3),(3,4),(0,5),(5,6),(6,7),(7,8),
          (5,9),(9,10),(10,11),(11,12),(9,13),(13,14),(14,15),(15,16),
          (13,17),(0,17),(17,18),(18,19),(19,20)]
@@ -23,6 +24,8 @@ def angle(a,b,c):
 def interpret(points, world, label, score):
     if label == "Open_Palm" and score >= CONFIDENCE:
         return "STOP"
+    if label == "Victory" and score >= VICTORY_CONFIDENCE:
+        return "TOGGLE_LIFT"
     # Sideways index pointing: straight index, three folded fingers.
     index = angle(world[5],world[6],world[8])
     folded = sum(angle(world[i],world[i+1],world[i+3]) < 120 for i in (9,13,17))
@@ -32,7 +35,7 @@ def interpret(points, world, label, score):
         return "LEFT" if dx<0 else "RIGHT"
     if score < CONFIDENCE:
         return "NEUTRAL"
-    return {"Thumb_Up":"UP","Thumb_Down":"DOWN","Closed_Fist":"GRIP",
+    return {"Closed_Fist":"GRIP",
             "Open_Palm":"STOP"}.get(label,"NEUTRAL")
 
 
@@ -60,7 +63,7 @@ def main():
     last="None"
     stamp=-1
     previous=None
-    print("TEST ONLY. Open palm to arm; point left/right, thumbs up/down, fist to grip.")
+    print("TEST ONLY. Open palm to arm; point left/right, peace sign to toggle lift, fist to grip.")
     print("Open palm stops new commands. C resets simulated grip. Q quits.")
     try:
         with mp.tasks.vision.GestureRecognizer.create_from_options(opts) as detector:
@@ -98,7 +101,7 @@ def main():
                         fired=False
                 elif gesture == "NEUTRAL":
                     pending=neutral_since=None  # allow transitions without moving
-                elif gesture not in ("LEFT","RIGHT","UP","DOWN","GRIP"):
+                elif gesture not in ("LEFT","RIGHT","TOGGLE_LIFT","GRIP"):
                     armed=False
                     pending=neutral_since=None
                     fired=False
@@ -115,9 +118,9 @@ def main():
                                     rotation+=delta
                                     command="R "+str(delta)
                                 last_step=now
-                        elif gesture=="UP" or gesture=="DOWN":
-                            lift=gesture
-                            command="LIFT_"+gesture
+                        elif gesture=="TOGGLE_LIFT":
+                            lift="UP" if lift=="DOWN" else "DOWN"
+                            command="LIFT_"+lift
                             fired=True
                         elif gesture=="GRIP":
                             grip=True
@@ -132,7 +135,7 @@ def main():
                 lines=[f"Gesture: {gesture} | Model: {label} {score:.2f}",
                        f"Rotation: {rotation} | Lift: {lift} | Last: {last}",
                        f"Armed: {armed} | Grip latched: {grip}",
-                       "Open palm to arm/stop | C reset grip | Q quit",
+                       "Palm: arm/rearm | Peace: lift | C reset | Q quit",
                        "SIMULATION ONLY"]
                 for i,line in enumerate(lines):
                     cv2.putText(frame,line,(8,23+i*27),cv2.FONT_HERSHEY_SIMPLEX,.49,(255,255,255),1,cv2.LINE_AA)
