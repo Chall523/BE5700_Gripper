@@ -11,3 +11,4 @@ vision/images/
 venv/
 .venv-eye/
 vision/face_landmarker.task
+vision/gesture_recognizer.task
