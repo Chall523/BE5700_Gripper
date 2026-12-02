@@ -11,8 +11,10 @@ MODEL = Path(__file__).with_name("face_landmarker.task")
 NAMES = ["CENTER", "LEFT", "RIGHT"]
 DWELL = 0.65
 REPEAT = 0.50
-BLINK_WINDOW = 2.3
-BLINK_GAP = 0.75
+WINK_HOLD = 0.45
+WINK_CLOSED = 0.60
+WINK_OPEN = 0.72
+REARM_OPEN = 0.40
 
 
 def features(points, w, h):
@@ -63,8 +65,8 @@ def main():
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT,480)
     cal, recent = {}, deque(maxlen=15)
     baseline = None
-    closed_at, last_blink = None, None
-    blinks = deque()
+    wink_since, wink_side, open_since = None, None, None
+    wink_armed = False
     pending, since, last_step = None, 0., 0.
     neutral_since, ready = None, False
     rotation, lift = 45, "DOWN"  # simulated initial states only
@@ -77,7 +79,7 @@ def main():
         return command
 
     print("TEST ONLY. Look at physical center, left, right targets; press 1, 2, 3.")
-    print("Three quick blinks toggle lift. Space requests gripping. C clears test grip latch. X resets calibration; Q quits.")
+    print("Hold either eye closed for half a second to toggle lift. Space requests gripping. C clears test grip latch. X resets calibration; Q quits.")
     try:
         with mp.tasks.vision.FaceLandmarker.create_from_options(options) as detector:
             while True:
@@ -96,43 +98,54 @@ def main():
                 if result.face_landmarks and len(result.face_landmarks[0]) >= 478:
                     f = features(result.face_landmarks[0],w,h)
                 calibrated = len(cal)==3 and baseline is not None
-                while blinks and now-blinks[0] > BLINK_WINDOW:
-                    blinks.popleft()
-                if last_blink is not None and now-last_blink > BLINK_GAP:
-                    blinks.clear()
+                wink_status = "Not armed"
+                eye_status = "Eye opening: --"
                 gaze = "NO TRACKING"
                 valid_open = False
                 if f is None or gap:
-                    recent.clear(); blinks.clear()
-                    closed_at = last_blink = None
+                    recent.clear()
+                    wink_since = wink_side = open_since = None
+                    wink_armed = False
                     ready = False; neutral_since = None
                 else:
                     x, opening, p = f
                     if baseline is None:
                         valid_open = bool(np.all(opening > .10))
                     else:
-                        ratio = opening / baseline
-                        valid_open = bool(np.all(ratio > .75))
-                        both_closed = bool(np.all(ratio < .55))
-                        if both_closed and closed_at is None:
-                            closed_at = now
-                        if valid_open and closed_at is not None:
-                            duration = now-closed_at
-                            closed_at = None
-                            if calibrated and not grip_requested and .06 <= duration <= .55:
-                                if last_blink is not None and now-last_blink > BLINK_GAP:
-                                    blinks.clear()
-                                blinks.append(now); last_blink = now
-                                print("Blink",len(blinks),"/3",flush=True)
-                                if len(blinks)==3:
-                                    lift = "UP" if lift=="DOWN" else "DOWN"
-                                    last = log("LIFT_"+lift)
-                                    blinks.clear()
-                                    ready = False; neutral_since = None
-                            else:
-                                blinks.clear(); last_blink = None
-                        if closed_at is not None and now-closed_at > .55:
-                            blinks.clear(); last_blink = None
+                        ratio = opening / np.maximum(baseline, .01)
+                        eye_status = f"Eye opening: {ratio[0]*100:.0f}% / {ratio[1]*100:.0f}%"
+                        valid_open = bool(np.all(ratio > WINK_OPEN))
+                        side = None
+                        if ratio[0] < WINK_CLOSED and ratio[1] > WINK_OPEN:
+                            side = 0
+                        elif ratio[1] < WINK_CLOSED and ratio[0] > WINK_OPEN:
+                            side = 1
+                        if not calibrated or grip_requested:
+                            wink_armed = False
+                            wink_since = wink_side = open_since = None
+                        elif valid_open:
+                            wink_since = wink_side = None
+                            if open_since is None:
+                                open_since = now
+                            if now-open_since >= REARM_OPEN:
+                                wink_armed = True
+                            wink_status = "Ready" if wink_armed else "Reopening"
+                        elif side is not None and wink_armed:
+                            open_since = None
+                            if wink_side != side:
+                                wink_since, wink_side = now, side
+                            elapsed = now-wink_since
+                            wink_status = f"Hold {min(elapsed/WINK_HOLD,1)*100:.0f}%"
+                            if elapsed >= WINK_HOLD:
+                                lift = "UP" if lift=="DOWN" else "DOWN"
+                                last = log("LIFT_"+lift)
+                                wink_armed = False
+                                wink_since = wink_side = None
+                                wink_status = "Triggered - reopen eyes"
+                                ready = False; neutral_since = None
+                        else:
+                            wink_since = wink_side = open_since = None
+                            wink_status = "Reopen both eyes" if not wink_armed else "No wink"
                     if valid_open:
                         recent.append((now,x,opening))
                         for idx in (468,473):
@@ -144,12 +157,10 @@ def main():
                             gaze = classify(float(np.median([r[1] for r in recent])),cal)
                     else:
                         recent.clear()
-                        gaze = "BLINK / EYES CLOSED"
+                        gaze = "WINK / EYES CLOSED"
 
-                # Ignore rotation during a blink sequence or after loss of tracking.
-                blocked = (not calibrated or not valid_open or closed_at is not None
-                           or (last_blink is not None and now-last_blink <= BLINK_GAP)
-                           or grip_requested)
+                # Ignore rotation during eye closure or tracking loss.
+                blocked = (not calibrated or not valid_open or grip_requested)
                 if blocked:
                     pending = None; ready = False; neutral_since = None
                 elif gaze == "CENTER":
@@ -168,8 +179,9 @@ def main():
                 else:
                     pending = None; neutral_since = None; ready = False
 
-                cv2.rectangle(frame,(0,0),(w,125),(25,25,25),-1)
-                lines = [f"Gaze: {gaze} | Cal: {len(cal)}/3 | Blink: {len(blinks)}/3",
+                cv2.rectangle(frame,(0,0),(w,151),(25,25,25),-1)
+                lines = [f"Gaze: {gaze} | Cal: {len(cal)}/3",
+                         f"{eye_status} | Wink: {wink_status}",
                          f"Sim rotation: {rotation} | Lift: {lift} | Last: {last}",
                          "1 center  2 left  3 right  | Space grip",
                          "C clear grip latch | X reset | Q quit | TEST ONLY"]
@@ -180,7 +192,7 @@ def main():
                 if key in (ord("q"),27): break
                 if key == ord("x"):
                     cal.clear(); recent.clear(); baseline=None
-                    closed_at=last_blink=None; blinks.clear()
+                    wink_since=wink_side=open_since=None; wink_armed=False
                     ready=False; pending=neutral_since=None
                 if ord("1") <= key <= ord("3"):
                     name = NAMES[key-ord("1")]
@@ -189,12 +201,14 @@ def main():
                         if name=="CENTER":
                             baseline=np.median([r[2] for r in recent],axis=0)
                         print("Calibrated",name,cal[name],flush=True)
-                        ready=False; pending=neutral_since=None; blinks.clear(); closed_at=last_blink=None
+                        ready=False; pending=neutral_since=None
+                        wink_since=wink_side=open_since=None; wink_armed=False
                     else:
                         print("Hold gaze steadily with eyes open; retry.",flush=True)
                 if key == 32 and calibrated and valid_open and not grip_requested:
                     grip_requested=True; last=log("START_GRIP")
-                    ready=False; pending=neutral_since=None; blinks.clear()
+                    ready=False; pending=neutral_since=None
+                    wink_since=wink_side=open_since=None; wink_armed=False
                 if key == ord("c"):
                     grip_requested=False; ready=False; pending=neutral_since=None
     finally:
