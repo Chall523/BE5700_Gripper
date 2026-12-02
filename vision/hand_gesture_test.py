@@ -21,7 +21,9 @@ def angle(a,b,c):
 
 
 def interpret(points, world, label, score):
-    # Sideways index pointing: straight index, three folded fingers, thumb not extended sideways.
+    if label == "Open_Palm" and score >= CONFIDENCE:
+        return "STOP"
+    # Sideways index pointing: straight index, three folded fingers.
     index = angle(world[5],world[6],world[8])
     folded = sum(angle(world[i],world[i+1],world[i+3]) < 120 for i in (9,13,17))
     dx,dy = points[8]-points[5]
@@ -94,6 +96,8 @@ def main():
                     if now-neutral_since>=.4:
                         armed=True
                         fired=False
+                elif gesture == "NEUTRAL":
+                    pending=neutral_since=None  # allow transitions without moving
                 elif gesture not in ("LEFT","RIGHT","UP","DOWN","GRIP"):
                     armed=False
                     pending=neutral_since=None
